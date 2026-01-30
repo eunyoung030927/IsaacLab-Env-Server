@@ -96,9 +96,15 @@ def success_reward(
 
 
 def position_command_error_tanh(
-    env: ManagerBasedRLEnv, std: float, command_name: str, asset_cfg: SceneEntityCfg, align_asset_cfg: SceneEntityCfg
+    env: ManagerBasedRLEnv, std: float, command_name: str, asset_cfg: SceneEntityCfg, align_asset_cfg: SceneEntityCfg,
+    contact_gate: float = 1.0
 ) -> torch.Tensor:
-    """Reward tracking of commanded position using tanh kernel, gated by contact presence."""
+    """Reward tracking of commanded position using tanh kernel, optionally gated by contact presence.
+    
+    Args:
+        contact_gate: Weight for contact gating (0.0 = no gating, 1.0 = full gating). 
+                      With 0.3, reward = 0.7 * base + 0.3 * base * contact
+    """
 
     asset: RigidObject = env.scene[asset_cfg.name]
     object: RigidObject = env.scene[align_asset_cfg.name]
@@ -107,7 +113,10 @@ def position_command_error_tanh(
     des_pos_b = command[:, :3]
     des_pos_w, _ = combine_frame_transforms(asset.data.root_pos_w, asset.data.root_quat_w, des_pos_b)
     distance = torch.norm(object.data.root_pos_w - des_pos_w, dim=1)
-    return (1 - torch.tanh(distance / std)) * contacts(env, 1.0).float()
+    base_reward = 1 - torch.tanh(distance / std)
+    # Blend between ungated and contact-gated reward
+    contact_bonus = contacts(env, 1.0).float()
+    return base_reward * ((1 - contact_gate) + contact_gate * contact_bonus)
 
 
 def orientation_command_error_tanh(

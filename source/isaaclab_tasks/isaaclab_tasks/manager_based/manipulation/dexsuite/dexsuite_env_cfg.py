@@ -330,7 +330,7 @@ class RewardsCfg:
 
     action_rate_l2 = RewTerm(func=mdp.action_rate_l2_clamped, weight=-0.005)
 
-    fingers_to_object = RewTerm(func=mdp.object_ee_distance, params={"std": 0.4}, weight=1.0)
+    fingers_to_object = RewTerm(func=mdp.object_ee_distance, params={"std": 0.4}, weight=2.0)  # increased from 1.0
 
     position_tracking = RewTerm(
         func=mdp.position_command_error_tanh,
@@ -340,6 +340,7 @@ class RewardsCfg:
             "std": 0.2,
             "command_name": "object_pose",
             "align_asset_cfg": SceneEntityCfg("object"),
+            "contact_gate": 0.3,  # 70% reward without contact, 30% bonus with contact
         },
     )
 
