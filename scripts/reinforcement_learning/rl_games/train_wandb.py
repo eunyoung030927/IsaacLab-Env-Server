@@ -32,7 +32,7 @@ parser.add_argument("--sigma", type=str, default=None, help="The policy's initia
 parser.add_argument("--max_iterations", type=int, default=None, help="RL Policy training iterations.")
 
 # Wandb arguments (simplified)
-parser.add_argument("--wandb-project", type=str, default="IsaacLab", help="W&B project name (default: IsaacLab)")
+parser.add_argument("--wandb-project", type=str, default="Isaac_Forge_tasks", help="W&B project name (default: Isaac_Forge_tasks)")
 parser.add_argument("--wandb-entity", type=str, default="eunyoung927", help="W&B entity (team/username). Required!") # changed default to a placeholder
 parser.add_argument("--wandb-name", type=str, default=None, help="W&B run name (default: task_timestamp)")
 parser.add_argument("--wandb-tags", type=str, nargs="+", default=None, help="W&B tags for the run")
@@ -97,7 +97,7 @@ def init_wandb(args_cli, env_cfg, agent_cfg, log_dir, config_name):
     
     # Generate run name if not provided
     if args_cli.wandb_name is None:
-        task_short = args_cli.task.replace("Isaac-", "").replace("-v0", "")
+        task_short = args_cli.task.replace("Isaac-", "").replace("-Direct", "").replace("-v0", "")
         timestamp = datetime.now(ZoneInfo("Asia/Seoul")).strftime("%m%d_%H%M")
         run_name = f"{task_short}_{timestamp}"
     else:

@@ -114,7 +114,7 @@ class CurriculumCfg:
             "address": "events.variable_gravity.params.gravity_distribution_params",
             "modify_fn": mdp.initial_final_interpolate_fn,
             "modify_params": {
-                "initial_value": ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+                "initial_value": ((0.0, 0.0, -9.81), (0.0, 0.0, -9.81)), # full gravity at the start
                 "final_value": ((0.0, 0.0, -9.81), (0.0, 0.0, -9.81)),
                 "difficulty_term_str": "adr",
             },

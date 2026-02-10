@@ -258,11 +258,46 @@ class ForgeEnv(FactoryEnv):
             "contact_penalty": -self.cfg_task.contact_penalty_scale,
             "success_pred_error": -self.success_pred_scale,
         }
+
+        # Add threading progress reward for nut_thread task.
+        if self.cfg_task.name == "nut_thread" and self.cfg_task.threading_progress_scale > 0:
+            threading_progress = self._compute_threading_progress()
+            rew_dict["threading_progress"] = threading_progress
+            rew_scales["threading_progress"] = self.cfg_task.threading_progress_scale
+
         for rew_name, rew in rew_dict.items():
             rew_buf += rew_dict[rew_name] * rew_scales[rew_name]
 
         self._log_forge_metrics(rew_dict, policy_success_pred)
         return rew_buf
+
+    def _compute_threading_progress(self):
+        """Compute continuous reward for nut threading depth.
+
+        Returns a tensor in [0, 1] representing how far the nut has threaded
+        down the bolt, from engagement point (0) to fully threaded (1).
+        This overcomes the keypoint reward plateau at the bolt top and provides
+        continuous gradient for deeper threading.
+        """
+        fixed_cfg = self.cfg_task.fixed_asset_cfg
+
+        held_base_pos, _ = factory_utils.get_held_base_pose(
+            self.held_pos, self.held_quat, self.cfg_task.name, fixed_cfg, self.num_envs, self.device
+        )
+        target_held_base_pos, _ = factory_utils.get_target_held_base_pose(
+            self.fixed_pos, self.fixed_quat, self.cfg_task.name, fixed_cfg, self.num_envs, self.device
+        )
+
+        # How far below the engagement target the nut has descended (positive = deeper threading).
+        z_below_target = target_held_base_pos[:, 2] - held_base_pos[:, 2]
+
+        # Maximum threading depth: from engagement target down to bolt head.
+        max_thread_depth = fixed_cfg.height - fixed_cfg.thread_pitch * 1.5
+
+        # Normalized progress clamped to [0, 1].
+        progress = torch.clamp(z_below_target / max_thread_depth, 0.0, 1.0)
+
+        return progress
 
     def _reset_idx(self, env_ids):
         """Perform additional randomizations."""

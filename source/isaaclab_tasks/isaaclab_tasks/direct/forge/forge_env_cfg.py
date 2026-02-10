@@ -145,4 +145,4 @@ class ForgeTaskGearMeshCfg(ForgeEnvCfg):
 class ForgeTaskNutThreadCfg(ForgeEnvCfg):
     task_name = "nut_thread"
     task = ForgeNutThread()
-    episode_length_s = 30.0
+    episode_length_s = 60.0 # step 2 curriculum learning
