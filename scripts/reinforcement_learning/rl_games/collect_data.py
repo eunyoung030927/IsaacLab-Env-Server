@@ -38,6 +38,12 @@ parser.add_argument(
 parser.add_argument(
     "--success_only", action="store_true", default=True, help="Only save successful episodes."
 )
+parser.add_argument(
+    "--terminate_on_success",
+    action="store_true",
+    default=False,
+    help="Reset environments immediately when success is detected (Factory/Forge).",
+)
 # append AppLauncher cli args
 AppLauncher.add_app_launcher_args(parser)
 # parse the arguments
@@ -107,12 +113,16 @@ class DemoCollector:
         self.all_rewards = []
         self.all_dones = []
         
+        # Initial scene states per episode (for replay with reset_to)
+        self.all_initial_scene_states = []
+        
         # Episode buffers for each environment
         self.episode_obs = {}
         self.episode_states = {}
         self.episode_actions = {}
         self.episode_rewards = {}
         self.episode_dones = {}
+        self.episode_initial_scene_state = {}
         
         # Statistics
         self.total_demos = 0
@@ -127,6 +137,11 @@ class DemoCollector:
         self.episode_actions[env_id] = []
         self.episode_rewards[env_id] = []
         self.episode_dones[env_id] = []
+        self.episode_initial_scene_state[env_id] = None
+    
+    def set_initial_scene_state(self, env_id: int, scene_state: dict):
+        """Store the initial scene state for replay."""
+        self.episode_initial_scene_state[env_id] = scene_state
         
     def add_step(self, env_id: int, obs: np.ndarray, state: np.ndarray, action: np.ndarray, reward: float, done: bool):
         """Add a step to the episode buffer."""
@@ -168,6 +183,10 @@ class DemoCollector:
             self.total_success += 1
         else:
             self.total_failures += 1
+        
+        # Save initial scene state for this episode
+        if self.episode_initial_scene_state.get(env_id) is not None:
+            self.all_initial_scene_states.append(self.episode_initial_scene_state[env_id])
             
         # Reset buffer
         self.reset_episode_buffer(env_id)
@@ -233,6 +252,14 @@ class DemoCollector:
         
         np.savez(os.path.join(self.dataset_dir, "states.npz"), **state_dict)
         print(f"  - states.npz keys: {list(state_dict.keys())}")
+        
+        # Save initial scene states for replay
+        if self.all_initial_scene_states:
+            import pickle
+            scene_states_path = os.path.join(self.dataset_dir, "initial_scene_states.pkl")
+            with open(scene_states_path, "wb") as f:
+                pickle.dump(self.all_initial_scene_states, f)
+            print(f"  - initial_scene_states.pkl: {len(self.all_initial_scene_states)} episodes")
     
     def _split_array(self, arr, structure):
         """Split a concatenated array into named components based on structure."""
@@ -275,6 +302,16 @@ def get_obs_state_structure(env):
                 print(f"[WARNING] Could not detect obs/state structure: {e}")
 
     return obs_structure, state_structure
+
+
+def _get_success_mask(env_unwrapped):
+    if hasattr(env_unwrapped, "_get_curr_successes") and hasattr(env_unwrapped, "cfg_task"):
+        cfg_task = env_unwrapped.cfg_task
+        check_rot = getattr(cfg_task, "name", "") == "nut_thread"
+        return env_unwrapped._get_curr_successes(
+            success_threshold=cfg_task.success_threshold, check_rot=check_rot
+        )
+    return None
 
 
 @hydra_task_config(args_cli.task, args_cli.agent)
@@ -369,9 +406,31 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     
     # Track episode steps
     episode_steps = {env_id: 0 for env_id in range(num_envs)}
+    success_locked = np.zeros(num_envs, dtype=bool)
+    
+    # Helper to capture per-env initial scene state
+    def capture_initial_scene_states():
+        """Capture current scene state for each env (for replay)."""
+        scene_state = env.unwrapped.scene.get_state(is_relative=True)
+        per_env = []
+        for env_id in range(num_envs):
+            env_state = {}
+            for asset_type in scene_state:
+                env_state[asset_type] = {}
+                for asset_name in scene_state[asset_type]:
+                    env_state[asset_type][asset_name] = {}
+                    for key, val in scene_state[asset_type][asset_name].items():
+                        env_state[asset_type][asset_name][key] = val[env_id].cpu().clone()
+            per_env.append(env_state)
+        return per_env
     
     # reset environment (keep full dict to access both obs and states)
     obs_all = env.reset()
+    
+    # Capture initial scene states after first reset
+    initial_states = capture_initial_scene_states()
+    for env_id in range(num_envs):
+        collector.set_initial_scene_state(env_id, initial_states[env_id])
         
     # required: enables the flag for batched observations
     init_obs = obs_all["obs"] if isinstance(obs_all, dict) else obs_all
@@ -410,6 +469,11 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
             
             # agent stepping (deterministic for demo collection)
             actions = agent.get_action(obs_torch, is_deterministic=True)
+
+            # Hold actions for envs that already succeeded
+            if args_cli.terminate_on_success and success_locked.any():
+                locked_ids = torch.tensor(success_locked, device=actions.device, dtype=torch.bool)
+                actions[locked_ids] = 0.0
             
             # Store current obs, states and actions for all envs
             obs_np = obs_tensor.cpu().numpy() if isinstance(obs_tensor, torch.Tensor) else np.array(obs_tensor)
@@ -420,6 +484,8 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
             actions_np = actions.cpu().numpy() if isinstance(actions, torch.Tensor) else np.array(actions)
             
             for env_id in range(num_envs):
+                if args_cli.terminate_on_success and success_locked[env_id]:
+                    continue
                 collector.add_step(
                     env_id,
                     obs_np[env_id].copy(),
@@ -432,6 +498,14 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
             
             # env stepping
             obs_all, rewards, dones, infos = env.step(actions)
+
+            # Detect success from environment if available
+            success_mask = _get_success_mask(env.unwrapped)
+            success_np = None
+            if success_mask is not None:
+                success_np = success_mask.detach().cpu().numpy()
+                if args_cli.terminate_on_success:
+                    success_locked = np.logical_or(success_locked, success_np)
             
             # Update rewards
             rewards_np = rewards.cpu().numpy() if isinstance(rewards, torch.Tensor) else np.array(rewards)
@@ -441,31 +515,54 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
             
             # Handle terminated episodes
             dones_np = dones.cpu().numpy() if isinstance(dones, torch.Tensor) else np.array(dones)
-            
-            for env_id in range(num_envs):
-                is_done = dones_np[env_id] if len(dones_np.shape) == 1 else dones_np[env_id].any()
-                is_timeout = episode_steps[env_id] >= args_cli.max_episode_length
-                
-                if is_done or is_timeout:
-                    # Check if episode was successful (you may need to adjust this based on your environment)
-                    # For Factory tasks, success is typically when the task is completed
-                    success = is_done and not is_timeout
-                    
-                    # Save episode
-                    if not args_cli.success_only or success:
-                        collector.save_episode(env_id, success)
-                        stats = collector.get_stats()
-                        print(f"[INFO] Demos: {stats['total_demos']}/{args_cli.num_demos} | "
-                              f"Success: {stats['total_success']} | Failures: {stats['total_failures']} | "
-                              f"Transitions: {stats['total_transitions']}")
+
+            global_done = bool(dones_np.all()) if len(dones_np.shape) == 1 else bool(dones_np.any(axis=1).all())
+            global_timeout = all(episode_steps[env_id] >= args_cli.max_episode_length for env_id in range(num_envs))
+            global_success = False
+            if args_cli.terminate_on_success:
+                global_success = bool(success_locked.all())
+
+            should_global_reset = global_done or global_timeout or global_success
+
+            if should_global_reset:
+                for env_id in range(num_envs):
+                    is_timeout = episode_steps[env_id] >= args_cli.max_episode_length
+                    if args_cli.terminate_on_success:
+                        is_success = bool(success_locked[env_id])
+                    else:
+                        is_success = bool(success_np[env_id]) if success_np is not None else (global_done and not is_timeout)
+
+                    if not args_cli.success_only or is_success:
+                        if collector.total_demos < args_cli.num_demos:
+                            collector.save_episode(env_id, is_success)
+                        else:
+                            collector.reset_episode_buffer(env_id)
                     else:
                         collector.reset_episode_buffer(env_id)
-                    
+
                     episode_steps[env_id] = 0
-                    
-                    # Check if we have enough demos
-                    if collector.total_demos >= args_cli.num_demos:
-                        break
+
+                stats = collector.get_stats()
+                print(
+                    f"[INFO] Demos: {stats['total_demos']}/{args_cli.num_demos} | "
+                    f"Success: {stats['total_success']} | Failures: {stats['total_failures']} | "
+                    f"Transitions: {stats['total_transitions']}"
+                )
+
+                obs_all = env.reset()
+                if agent.is_rnn and agent.states is not None:
+                    for s in agent.states:
+                        s[:, :] = 0.0
+                success_locked[:] = False
+                
+                # Capture initial scene states for new episodes
+                initial_states = capture_initial_scene_states()
+                for env_id in range(num_envs):
+                    collector.set_initial_scene_state(env_id, initial_states[env_id])
+
+                # Check if we have enough demos
+                if collector.total_demos >= args_cli.num_demos:
+                    break
             
             # reset rnn state for terminated episodes
             if agent.is_rnn and agent.states is not None:
