@@ -44,6 +44,12 @@ parser.add_argument(
     default=False,
     help="Reset environments immediately when success is detected (Factory/Forge).",
 )
+parser.add_argument(
+    "--min_reward",
+    type=float,
+    default=None,
+    help="Minimum cumulative reward threshold. Episodes below this are discarded.",
+)
 # append AppLauncher cli args
 AppLauncher.add_app_launcher_args(parser)
 # parse the arguments
@@ -525,6 +531,7 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
             should_global_reset = global_done or global_timeout or global_success
 
             if should_global_reset:
+                ep_rewards = [sum(collector.episode_rewards.get(eid, [0.0])) for eid in range(num_envs)]
                 for env_id in range(num_envs):
                     is_timeout = episode_steps[env_id] >= args_cli.max_episode_length
                     if args_cli.terminate_on_success:
@@ -532,12 +539,15 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
                     else:
                         is_success = bool(success_np[env_id]) if success_np is not None else (global_done and not is_timeout)
 
-                    if not args_cli.success_only or is_success:
+                    episode_reward = sum(collector.episode_rewards[env_id])
+                    passes_reward = args_cli.min_reward is None or episode_reward >= args_cli.min_reward
+                    if (not args_cli.success_only or is_success) and passes_reward:
                         if collector.total_demos < args_cli.num_demos:
                             collector.save_episode(env_id, is_success)
                         else:
                             collector.reset_episode_buffer(env_id)
                     else:
+                        collector.total_failures += 1
                         collector.reset_episode_buffer(env_id)
 
                     episode_steps[env_id] = 0
@@ -548,6 +558,8 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
                     f"Success: {stats['total_success']} | Failures: {stats['total_failures']} | "
                     f"Transitions: {stats['total_transitions']}"
                 )
+                rewards_str = ", ".join(f"{r:.1f}" for r in ep_rewards)
+                print(f"[INFO] Episode rewards: [{rewards_str}]")
 
                 obs_all = env.reset()
                 if agent.is_rnn and agent.states is not None:

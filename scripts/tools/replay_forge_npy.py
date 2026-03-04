@@ -2,7 +2,12 @@
 # All rights reserved.
 #
 # SPDX-License-Identifier: BSD-3-Clause
-"""Replay Forge .npy dataset actions in simulation for quick inspection."""
+"""Replay Forge .npy dataset actions in simulation for quick inspection.
+
+If initial_scene_states.pkl exists in the dataset directory, the scene is
+restored to the exact initial object configuration that was used during data
+collection, so the replayed actions reproduce the original trajectories.
+"""
 
 """Launch Isaac Sim Simulator first."""
 
@@ -60,6 +65,7 @@ simulation_app = app_launcher.app
 """Rest everything follows."""
 
 import os
+import pickle
 import numpy as np
 import torch
 import gymnasium as gym
@@ -72,6 +78,31 @@ def _load_npy(path: str) -> np.ndarray:
     if not os.path.exists(path):
         raise FileNotFoundError(f"Missing dataset file: {path}")
     return np.load(path)
+
+
+def _load_scene_states(dataset_dir: str):
+    """Load initial scene states if available."""
+    pkl_path = os.path.join(dataset_dir, "initial_scene_states.pkl")
+    if os.path.exists(pkl_path):
+        with open(pkl_path, "rb") as f:
+            return pickle.load(f)
+    return None
+
+
+def _reconstruct_state_dict(per_env_state: dict, device: torch.device) -> dict:
+    """Convert a single-env state slice back to batched format for reset_to().
+
+    The per-env state has unbatched tensors (shape without num_envs dim).
+    reset_to() expects tensors with shape (num_envs, ...), so we unsqueeze(0).
+    """
+    full_state = {}
+    for asset_type in per_env_state:
+        full_state[asset_type] = {}
+        for asset_name in per_env_state[asset_type]:
+            full_state[asset_type][asset_name] = {}
+            for key, val in per_env_state[asset_type][asset_name].items():
+                full_state[asset_type][asset_name][key] = val.unsqueeze(0).to(device)
+    return full_state
 
 
 def main() -> None:
@@ -88,6 +119,19 @@ def main() -> None:
     if start_index >= end_index:
         raise ValueError("start_index must be smaller than the replay end index.")
 
+    # Load initial scene states for faithful replay
+    scene_states = _load_scene_states(dataset_dir)
+    has_scene_states = scene_states is not None
+    if has_scene_states:
+        print(f"[INFO] Loaded {len(scene_states)} initial scene states for replay.")
+    else:
+        print("[WARNING] No initial_scene_states.pkl found. Replay will use random initial states.")
+
+    # Determine which episode start_index falls into
+    episode_ends = np.where(dones >= 0.5)[0]
+    start_episode = int(np.searchsorted(episode_ends, start_index, side="left"))
+    print(f"[INFO] start_index={start_index} corresponds to episode {start_episode}")
+
     env_cfg = parse_env_cfg(args_cli.task, device=args_cli.device, num_envs=1, use_fabric=not args_cli.disable_fabric)
     # Disable recorders and terminations to avoid auto-resets during replay.
     env_cfg.recorders = {}
@@ -95,7 +139,12 @@ def main() -> None:
 
     env = gym.make(args_cli.task, cfg=env_cfg).unwrapped
 
-    obs, _ = env.reset()
+    # Initial reset – always call env.reset() first to initialise internal state,
+    # then restore the exact scene configuration used during data collection.
+    env.reset()
+    if has_scene_states and start_episode < len(scene_states):
+        state_dict = _reconstruct_state_dict(scene_states[start_episode], env.device)
+        env.scene.reset_to(state_dict, env_ids=torch.tensor([0], device=env.device), is_relative=True)
 
     episode_count = 0
     episode_step = 0
@@ -104,6 +153,7 @@ def main() -> None:
     print(f"  dataset_dir: {dataset_dir}")
     print(f"  task: {args_cli.task}")
     print(f"  steps: {start_index} -> {end_index - 1} ({end_index - start_index} steps)")
+    print(f"  scene state restore: {has_scene_states} (episode {start_episode})")
 
     with torch.inference_mode():
         idx = start_index
@@ -113,17 +163,19 @@ def main() -> None:
             episode_step += 1
 
             done_flag = bool(dones[idx] > 0.5)
-            if done_flag:
+            need_reset = done_flag or (args_cli.max_episode_length > 0 and episode_step >= args_cli.max_episode_length)
+
+            if need_reset:
                 episode_count += 1
-                print(f"[INFO] done=1 at index={idx}, episode={episode_count}")
-                env.reset()
+                print(f"[INFO] Episode {episode_count} ended at index={idx} (steps={episode_step})")
                 episode_step = 0
 
-            if args_cli.max_episode_length > 0 and episode_step >= args_cli.max_episode_length:
-                episode_count += 1
-                print(f"[INFO] max_episode_length reached at index={idx}, episode={episode_count}")
+                # Restore initial scene state for next episode
+                abs_episode = start_episode + episode_count
                 env.reset()
-                episode_step = 0
+                if has_scene_states and abs_episode < len(scene_states):
+                    state_dict = _reconstruct_state_dict(scene_states[abs_episode], env.device)
+                    env.scene.reset_to(state_dict, env_ids=torch.tensor([0], device=env.device), is_relative=True)
 
             if args_cli.episodes > 0 and episode_count >= args_cli.episodes:
                 break
