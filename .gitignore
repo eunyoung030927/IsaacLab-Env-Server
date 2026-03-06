@@ -67,5 +67,8 @@ _build
 # Tests
 tests/
 
+# Markdown notes
+*.md
+
 # Docker history
 .isaac-lab-docker-history

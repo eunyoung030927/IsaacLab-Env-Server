@@ -104,7 +104,15 @@ class ForgeZMQServer:
         print(f"[Server] Observation dim: {self.obs_dim}")
         print(f"[Server] Action dim: {self.act_dim}")
         print(f"[Server] episode_length_s={env_cfg.episode_length_s} | dt={dt} | decimation={decimation} | max_episode_steps={max_ep_steps}")
-        
+
+        # Monkey-patch: extras["per_env_successes"]에 per-env success 텐서 저장
+        # extras["successes"]는 scalar(env 평균)이므로 per-env 판정 불가
+        original_log = unwrapped._log_factory_metrics
+        def patched_log(rew_dict, curr_successes):
+            unwrapped.extras["per_env_successes"] = curr_successes.float()
+            return original_log(rew_dict, curr_successes)
+        unwrapped._log_factory_metrics = patched_log
+
         # Setup ZMQ server
         self.context = zmq.Context()
         self.socket = self.context.socket(zmq.REP)
@@ -161,12 +169,6 @@ class ForgeZMQServer:
 
             # Process info: dict-of-tensors → list[dict] (per-env)
             n_envs = len(reward)
-            if not hasattr(self, '_debug_info_logged'):
-                self._debug_info_logged = True
-                print(f"[Server DEBUG] Raw info keys: {list(info.keys())}")
-                for k, v in info.items():
-                    v_shape = v.shape if hasattr(v, 'shape') else 'N/A'
-                    print(f"[Server DEBUG]   {k}: type={type(v).__name__}, shape={v_shape}")
             infos = [{} for _ in range(n_envs)]
 
             for k, v in info.items():
@@ -186,18 +188,16 @@ class ForgeZMQServer:
                 except:
                     pass
 
-            # Per-env success detection & flags
+            # Per-env success from extras (computed BEFORE auto-reset in _get_rewards)
+            # NOTE: _get_curr_successes()를 step() 후 직접 호출하면 auto-reset 때문에 잘못된 결과가 나옴
+            # NOTE: extras["successes"]는 scalar(env 평균)이므로 per-env 판정에 사용 불가
             for i in range(n_envs):
-                # Priority: successes > logs_rew_curr_success > early_term_delay_correct
-                if "successes" in infos[i]:
-                    infos[i]["is_success"] = bool(float(infos[i]["successes"]) > 0)
-                elif "logs_rew_curr_success" in infos[i]:
-                    infos[i]["is_success"] = bool(float(infos[i]["logs_rew_curr_success"]) > 0)
+                if "per_env_successes" in infos[i]:
+                    infos[i]["is_success"] = bool(float(infos[i]["per_env_successes"]) > 0)
                 else:
-                    for k in sorted(infos[i]):
-                        if k.startswith("early_term_delay_correct"):
-                            infos[i]["is_success"] = bool(float(infos[i][k]) > 0)
-                            break
+                    infos[i]["is_success"] = False
+
+            for i in range(n_envs):
                 infos[i]["terminated"] = bool(terminated[i])
                 infos[i]["truncated"] = bool(truncated[i])
 
