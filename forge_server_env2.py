@@ -31,8 +31,10 @@ parser.add_argument("--port", type=int, default=5556,
                     help="ZMQ server port.")
 parser.add_argument("--seed", type=int, default=42, 
                     help="Seed for the environment.")
-parser.add_argument("--episode_length", type=float, default=8.0, 
+parser.add_argument("--episode_length", type=float, default=8.0,
                     help="Episode length in seconds (default: 8.0).")
+parser.add_argument("--render", action="store_true", default=False,
+                    help="Enable rgb_array rendering for video capture via ZMQ.")
 
 # Append AppLauncher CLI args
 AppLauncher.add_app_launcher_args(parser)
@@ -85,7 +87,9 @@ class ForgeZMQServer:
         print(f"[Server] Episode length: {env_cfg.episode_length_s}s")
         
         # Create environment with config
-        self.env = gym.make(task_name, cfg=env_cfg)
+        render_mode = "rgb_array" if args_cli.render else None
+        self.env = gym.make(task_name, cfg=env_cfg, render_mode=render_mode)
+        self.render_enabled = args_cli.render
         
         # Get observation and action dimensions
         self.obs_dim = self.env.observation_space.shape[-1] if hasattr(self.env.observation_space, 'shape') else None
@@ -204,6 +208,19 @@ class ForgeZMQServer:
             traceback.print_exc()
             return ("error", str(e))
     
+    def handle_render(self):
+        """Handle render command — return RGB frame from the environment."""
+        try:
+            if not self.render_enabled:
+                return ("error", "Render not enabled. Start server with --render flag.")
+            frame = self.env.render()  # returns np.ndarray (H, W, 3) uint8
+            return ("ok", frame)
+        except Exception as e:
+            print(f"[Server] Render error: {e}")
+            import traceback
+            traceback.print_exc()
+            return ("error", str(e))
+
     def handle_close(self):
         """Handle close command."""
         return ("ok", "closed")
@@ -273,6 +290,8 @@ class ForgeZMQServer:
                             "task": self.task_name,
                             "num_envs": self.num_envs,
                         })
+                    elif cmd == "render":
+                        response = self.handle_render()
                     else:
                         response = ("error", f"Unknown command: {cmd}")
                     
