@@ -250,6 +250,10 @@ class ForgeZMQServer:
                         step_count += 1
                         if step_count % 100 == 0:
                             print(f"[Server] Step count: {step_count}")
+                    elif cmd == "render":
+                        if not hasattr(self, '_render_logged'):
+                            self._render_logged = True
+                            print("[Server] Render streaming started")
                     else:
                         print(f"[Server] Received command: {cmd}")
                         if cmd == "reset":
