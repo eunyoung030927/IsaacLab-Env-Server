@@ -16,7 +16,6 @@ class ForgeTask(FactoryTask):
     contact_penalty_scale: float = 0.05
     delay_until_ratio: float = 0.25
     contact_penalty_threshold_range = [5.0, 10.0]
-    threading_progress_scale: float = 0.0  # Continuous reward for nut threading depth (nut_thread only).
 
 
 @configclass
@@ -31,14 +30,4 @@ class ForgeGearMesh(GearMesh, ForgeTask):
 
 @configclass
 class ForgeNutThread(NutThread, ForgeTask):
-    contact_penalty_scale: float = 0.02  # Reduced: threading requires sustained contact.
-    action_grad_penalty_scale: float = 0.02  # Reduced: allow sustained rotation for threading.
-    threading_progress_scale: float = 15.0  # Continuous reward for threading depth.
-
-    # step 2
-    duration_s = 60.0
-    success_threshold = 0.65
-
-    # # step 3
-    # duration_s = 120.0
-    # success_threshold_2 = 0.95
+    contact_penalty_scale: float = 0.05
