@@ -31,3 +31,4 @@ class ForgeGearMesh(GearMesh, ForgeTask):
 @configclass
 class ForgeNutThread(NutThread, ForgeTask):
     contact_penalty_scale: float = 0.05
+    threading_progress_scale: float = 0.0
