@@ -35,6 +35,8 @@ parser.add_argument("--episode_length", type=float, default=8.0,
                     help="Episode length in seconds (default: 8.0).")
 parser.add_argument("--render", action="store_true", default=False,
                     help="Enable rgb_array rendering for video capture via ZMQ.")
+parser.add_argument("--eval_scale", type=float, default=1.0,
+                    help="Difficulty scale for evaluation (1.0=normal, 1.2=+20%%, 1.4=+40%%).")
 
 # Append AppLauncher CLI args
 AppLauncher.add_app_launcher_args(parser)
@@ -56,6 +58,71 @@ import torch
 # Import Isaac Lab tasks to register environments
 import isaaclab_tasks  # noqa: F401
 from isaaclab_tasks.utils import parse_env_cfg
+
+
+def apply_eval_difficulty(env_cfg, scale: float):
+    """Apply difficulty scaling for evaluation. Only modifies randomization ranges.
+
+    Safety: values that are 0.0 stay 0.0 (preserves per-task physical constraints).
+    fixed_asset_init_orn_range_deg is never touched (task-specific kinematic limit).
+    """
+    if scale == 1.0:
+        return
+
+    # --- A. Initial pose/position noise ---
+    env_cfg.task.fixed_asset_init_pos_noise = [
+        x * scale for x in env_cfg.task.fixed_asset_init_pos_noise
+    ]
+    env_cfg.task.hand_init_pos_noise = [
+        x * scale for x in env_cfg.task.hand_init_pos_noise
+    ]
+    env_cfg.task.hand_init_orn_noise = [
+        x * scale if x != 0.0 else 0.0
+        for x in env_cfg.task.hand_init_orn_noise
+    ]
+    env_cfg.task.held_asset_pos_noise = [
+        x * scale if x != 0.0 else 0.0
+        for x in env_cfg.task.held_asset_pos_noise
+    ]
+
+    # # --- B. Controller dynamics randomization ---
+    # env_cfg.ctrl.task_prop_gains_noise_level = [
+    #     x * scale for x in env_cfg.ctrl.task_prop_gains_noise_level
+    # ]
+    # ema_lo, ema_hi = env_cfg.ctrl.ema_factor_range
+    # ema_mid = (ema_lo + ema_hi) / 2
+    # ema_half = (ema_hi - ema_lo) / 2 * scale
+    # env_cfg.ctrl.ema_factor_range = [max(0.01, ema_mid - ema_half), ema_mid + ema_half]
+    #
+    # env_cfg.ctrl.pos_threshold_noise_level = [
+    #     x * scale for x in env_cfg.ctrl.pos_threshold_noise_level
+    # ]
+    # env_cfg.ctrl.rot_threshold_noise_level = [
+    #     x * scale for x in env_cfg.ctrl.rot_threshold_noise_level
+    # ]
+    # env_cfg.ctrl.default_dead_zone = [
+    #     x * scale for x in env_cfg.ctrl.default_dead_zone
+    # ]
+
+    # # --- C. Observation noise ---
+    # env_cfg.obs_rand.fingertip_pos *= scale
+    # env_cfg.obs_rand.fingertip_rot_deg *= scale
+    # env_cfg.obs_rand.ft_force *= scale
+    # env_cfg.obs_rand.fixed_asset_pos = [
+    #     x * scale for x in env_cfg.obs_rand.fixed_asset_pos
+    # ]
+
+    # # --- D. Physics parameter randomization ---
+    # mass_lo, mass_hi = env_cfg.events.object_scale_mass.params["mass_distribution_params"]
+    # env_cfg.events.object_scale_mass.params["mass_distribution_params"] = (
+    #     mass_lo * scale, mass_hi * scale
+    # )
+    # fric_lo, fric_hi = env_cfg.events.fixed_physics_material.params["static_friction_range"]
+    # fric_mid = (fric_lo + fric_hi) / 2
+    # fric_half = (fric_hi - fric_lo) / 2 * scale
+    # env_cfg.events.fixed_physics_material.params["static_friction_range"] = (
+    #     max(0.01, fric_mid - fric_half), fric_mid + fric_half
+    # )
 
 
 class ForgeZMQServer:
@@ -85,7 +152,12 @@ class ForgeZMQServer:
         # Set to 5 seconds = ~75 steps
         env_cfg.episode_length_s = args_cli.episode_length
         print(f"[Server] Episode length: {env_cfg.episode_length_s}s")
-        
+
+        # Apply eval difficulty scaling
+        apply_eval_difficulty(env_cfg, args_cli.eval_scale)
+        if args_cli.eval_scale != 1.0:
+            print(f"[Server] Eval difficulty scale: {args_cli.eval_scale}x")
+
         # Create environment with config
         render_mode = "rgb_array" if args_cli.render else None
         self.env = gym.make(task_name, cfg=env_cfg, render_mode=render_mode)
@@ -328,6 +400,7 @@ def main():
     print(f"  Num Envs: {args_cli.num_envs}")
     print(f"  Port: {args_cli.port}")
     print(f"  Seed: {args_cli.seed}")
+    print(f"  Eval Scale: {args_cli.eval_scale}x")
     print("=" * 60)
     
     server = ForgeZMQServer(
