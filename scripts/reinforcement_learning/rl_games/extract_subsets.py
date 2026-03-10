@@ -60,6 +60,23 @@ def extract_subset(source_dir: str, num_episodes: int, output_dir: str):
         with open(os.path.join(output_dir, "initial_scene_states.pkl"), "wb") as f:
             pickle.dump(scene_states[:num_episodes], f)
 
+    # Slice episode_lengths.npy
+    ep_len_path = os.path.join(source_dir, "episode_lengths.npy")
+    if os.path.exists(ep_len_path):
+        ep_lens = np.load(ep_len_path)
+        np.save(os.path.join(output_dir, "episode_lengths.npy"), ep_lens[:num_episodes])
+
+    # Copy image episode files
+    src_img_dir = os.path.join(source_dir, "images")
+    if os.path.isdir(src_img_dir):
+        dst_img_dir = os.path.join(output_dir, "images")
+        os.makedirs(dst_img_dir, exist_ok=True)
+        for ep_idx in range(num_episodes):
+            fname = f"episode_{ep_idx:05d}.npz"
+            src_file = os.path.join(src_img_dir, fname)
+            if os.path.exists(src_file):
+                shutil.copy2(src_file, os.path.join(dst_img_dir, fname))
+
     print(f"  [{num_episodes} episodes] {num_transitions} transitions -> {output_dir}")
 
 

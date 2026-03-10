@@ -12,6 +12,7 @@ import isaacsim.core.utils.torch as torch_utils
 import isaaclab.sim as sim_utils
 from isaaclab.assets import Articulation
 from isaaclab.envs import DirectRLEnv
+from isaaclab.sensors import Camera
 from isaaclab.sim.spawners.from_files import GroundPlaneCfg, spawn_ground_plane
 from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR
 from isaaclab.utils.math import axis_angle_from_quat
@@ -99,6 +100,14 @@ class FactoryEnv(DirectRLEnv):
             self._small_gear_asset = Articulation(self.cfg_task.small_gear_cfg)
             self._large_gear_asset = Articulation(self.cfg_task.large_gear_cfg)
 
+        # Create cameras before clone (so prims are replicated to all envs)
+        self._wrist_cam = None
+        self._table_cam = None
+        if self.cfg.wrist_cam is not None:
+            self._wrist_cam = Camera(self.cfg.wrist_cam)
+        if self.cfg.table_cam is not None:
+            self._table_cam = Camera(self.cfg.table_cam)
+
         self.scene.clone_environments(copy_from_source=False)
         if self.device == "cpu":
             # we need to explicitly filter collisions for CPU simulation
@@ -110,6 +119,12 @@ class FactoryEnv(DirectRLEnv):
         if self.cfg_task.name == "gear_mesh":
             self.scene.articulations["small_gear"] = self._small_gear_asset
             self.scene.articulations["large_gear"] = self._large_gear_asset
+
+        # Register cameras to scene after clone
+        if self._wrist_cam is not None:
+            self.scene.sensors["wrist_cam"] = self._wrist_cam
+        if self._table_cam is not None:
+            self.scene.sensors["table_cam"] = self._table_cam
 
         # add lights
         light_cfg = sim_utils.DomeLightCfg(intensity=2000.0, color=(0.75, 0.75, 0.75))

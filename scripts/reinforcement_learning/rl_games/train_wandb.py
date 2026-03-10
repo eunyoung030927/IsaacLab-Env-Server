@@ -44,6 +44,10 @@ parser.add_argument(
     help="Disable W&B logging (useful for debugging)",
 )
 
+parser.add_argument("--rand_scale", type=float, default=1.0,
+                    help="Randomization scale factor (1.0=default, 1.2=+20%%, 1.4=+40%%).")
+parser.add_argument("--experiment_name", type=str, default=None,
+                    help="Override full_experiment_name (e.g., PegInsert, GearMesh, NutThread).")
 parser.add_argument("--export_io_descriptors", action="store_true", default=False, help="Export IO descriptors.")
 # append AppLauncher cli args
 AppLauncher.add_app_launcher_args(parser)
@@ -127,6 +131,7 @@ def init_wandb(args_cli, env_cfg, agent_cfg, log_dir, config_name):
             "gamma": agent_cfg["params"]["config"].get("gamma", None),
             "horizon_length": agent_cfg["params"]["config"].get("horizon_length", None),
             "minibatch_size": agent_cfg["params"]["config"].get("minibatch_size", None),
+            "rand_scale": args_cli.rand_scale,
         },
     )
     
@@ -199,7 +204,10 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
 
     print(f"[INFO] Logging experiment in directory: {log_root_path}")
     # specify directory for logging runs
-    log_dir = agent_cfg["params"]["config"].get("full_experiment_name", datetime.now().strftime("%Y-%m-%d_%H-%M-%S"))
+    if args_cli.experiment_name is not None:
+        log_dir = args_cli.experiment_name
+    else:
+        log_dir = agent_cfg["params"]["config"].get("full_experiment_name", datetime.now().strftime("%Y-%m-%d_%H-%M-%S"))
     # set directory into agent config
     # logging directory path: <train_dir>/<full_experiment_name>
     agent_cfg["params"]["config"]["train_dir"] = log_root_path
@@ -224,6 +232,12 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         omni.log.warn(
             "IO descriptors are only supported for manager based RL environments. No IO descriptors will be exported."
         )
+
+    # apply randomization scaling if requested
+    if args_cli.rand_scale != 1.0:
+        from isaaclab_tasks.direct.forge.forge_rand_scale import apply_rand_scale
+        apply_rand_scale(env_cfg, args_cli.rand_scale)
+        print(f"[INFO] Applied randomization scale: {args_cli.rand_scale}")
 
     # set the log directory for the environment (works for all environment types)
     env_cfg.log_dir = os.path.join(log_root_path, log_dir)
